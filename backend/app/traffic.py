@@ -110,11 +110,11 @@ def traffic_map(
     """Хүрээнд орох, тухайн гараг, цагт (±5 мин) хэмжилттэй замын хэсгүүд өнгөний түвшинтэй."""
     b = _bucket(when)
     window = [(b + d) % BUCKETS_PER_DAY for d in (-1, 0, 1)]
-    rows = [r for r in store.observed_in_bbox(when.weekday(), window, bbox) if r[3] >= min_observations]
+    rows = [r for r in store.observed_in_bbox(when.weekday(), window, bbox) if r[4] >= min_observations]
     night = store.harmonic_speeds([r[0] for r in rows], NIGHT_BUCKETS)
 
     segments = []
-    for edge_id, road_class, shape, n, sum_inv in rows:
+    for edge_id, road_class, shape, name, n, sum_inv in rows:
         speed = n / sum_inv
         night_n, night_kmh = night.get(edge_id, (0, 0.0))
         if night_n >= MIN_NIGHT_OBSERVATIONS:
@@ -124,6 +124,7 @@ def traffic_map(
         ratio = min(speed / free_flow, 1.0) if free_flow > 0 else 1.0
         segments.append({
             "edge_id": edge_id,
+            "name": name,
             "shape": [[round(lat, 6), round(lon, 6)] for lat, lon in polyline.decode(shape)],
             "speed_kmh": round(speed, 1),
             "free_flow_kmh": round(free_flow, 1),

@@ -137,7 +137,8 @@ TRACE_WITH_SHAPE = {
     "shape": polyline.encode(SHAPE),
     "edges": [
         {"id": 10, "length": 0.07, "begin_shape_index": 0, "end_shape_index": 1, "end_node": {"elapsed_time": 5}},
-        {"id": 11, "length": 0.15, "road_class": "primary", "begin_shape_index": 1, "end_shape_index": 3,
+        {"id": 11, "length": 0.15, "road_class": "primary", "names": ["A0501", "Энхтайваны өргөн чөлөө"],
+         "begin_shape_index": 1, "end_shape_index": 3,
          "end_node": {"elapsed_time": 50}},
         {"id": 12, "length": 0.15, "road_class": "residential", "begin_shape_index": 3, "end_shape_index": 5,
          "end_node": {"elapsed_time": 80}},
@@ -151,6 +152,8 @@ def test_edge_geometries_take_interior_edges_only():
     assert [g.edge_id for g in geoms] == [11, 12]
     assert polyline.decode(geoms[0].shape) == SHAPE[1:4]
     assert geoms[0].road_class == "primary"
+    assert geoms[0].name == "Энхтайваны өргөн чөлөө"
+    assert geoms[1].name is None
     assert geoms[0].min_lon == SHAPE[1][1] and geoms[0].max_lon == SHAPE[3][1]
 
 
@@ -173,6 +176,7 @@ def test_traffic_map_colors_by_free_flow(tmp_path):
     assert segs[11]["level"] == "stopped" and segs[11]["free_flow_kmh"] == 50
     assert segs[12]["level"] == "free"
     assert segs[11]["shape"][0] == [SHAPE[1][0], SHAPE[1][1]]
+    assert segs[11]["name"] == "Энхтайваны өргөн чөлөө"
 
     # Шөнийн хэмжилт хангалттай бол чөлөөт хурдыг түүгээр тооцно: 12 / 16 = 0.75 → free
     store.add([probes.SpeedSample(11, None, 3, 1, 16.0, 150)] * 5)
@@ -203,3 +207,18 @@ def test_upload_stores_geometry_and_map_endpoint(api):
 def test_map_rejects_huge_bbox():
     r = client.get("/traffic/map", params={"south": 40, "west": 90, "north": 50, "east": 120})
     assert r.status_code == 422
+
+
+def test_old_database_gets_name_column(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.sqlite3"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE edge_geom (edge_id INTEGER PRIMARY KEY, way_id INTEGER, road_class TEXT, "
+               "shape TEXT NOT NULL, min_lat REAL NOT NULL, min_lon REAL NOT NULL, max_lat REAL NOT NULL, "
+               "max_lon REAL NOT NULL)")
+    db.commit()
+    db.close()
+    store = probes.ProbeStore(path)
+    store.add_geometries(probes.edge_geometries(TRACE_WITH_SHAPE))
+    store.add([probes.SpeedSample(11, None, 0, 102, 12.0, 150)])
+    assert traffic.traffic_map(store, MONDAY_0830, BBOX)[0]["name"] == "Энхтайваны өргөн чөлөө"

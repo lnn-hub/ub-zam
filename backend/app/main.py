@@ -271,6 +271,7 @@ async def upload_probes(body: ProbeUpload, valhalla: ValhallaClient = Depends(ge
 
 class TrafficSegment(BaseModel):
     edge_id: int
+    name: Optional[str] = Field(None, description="Гудамжны нэр")
     shape: List[List[float]] = Field(..., description="[[lat, lon], ...]")
     speed_kmh: float
     free_flow_kmh: float

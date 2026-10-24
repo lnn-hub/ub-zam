@@ -63,7 +63,7 @@ def main() -> None:
                 walked = valhalla.post("/trace_attributes", json={
                     **traffic.edge_walk_request(trip["legs"][0]["shape"]),
                     "filters": {"attributes": [
-                        "edge.id", "edge.length", "edge.road_class",
+                        "edge.id", "edge.length", "edge.road_class", "edge.names",
                         "edge.begin_shape_index", "edge.end_shape_index", "shape",
                     ], "action": "include"},
                 }).json()

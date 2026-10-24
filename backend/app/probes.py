@@ -42,6 +42,7 @@ class EdgeGeometry:
     way_id: Optional[int]
     road_class: Optional[str]
     shape: str  # encoded polyline, precision 6
+    name: Optional[str]
     min_lat: float
     min_lon: float
     max_lat: float
@@ -90,7 +91,7 @@ def trace_request(points: Sequence[ProbePoint]) -> dict:
         "units": "kilometers",
         "filters": {
             "attributes": [
-                "edge.id", "edge.way_id", "edge.length", "edge.road_class",
+                "edge.id", "edge.way_id", "edge.length", "edge.road_class", "edge.names",
                 "edge.begin_shape_index", "edge.end_shape_index", "node.elapsed_time", "shape",
             ],
             "action": "include",
@@ -105,6 +106,12 @@ def _interior_edges(response: dict) -> list[dict]:
         e for e in edges[1:-1]
         if "id" in e and e.get("length", 0.0) * 1000 >= MIN_EDGE_M
     ]
+
+
+def _display_name(names: Sequence[str]) -> Optional[str]:
+    """Valhalla нэр, дугаарыг хамт өгдөг ("A0501", "Энхтайваны өргөн чөлөө"). Кирилл нэрийг түрүүлнэ."""
+    cyrillic = [n for n in names if any("\u0400" <= ch <= "\u04ff" for ch in n)]
+    return (cyrillic or list(names) or [None])[0]
 
 
 def edge_geometries(response: dict) -> list[EdgeGeometry]:
@@ -125,6 +132,7 @@ def edge_geometries(response: dict) -> list[EdgeGeometry]:
             way_id=e.get("way_id"),
             road_class=e.get("road_class"),
             shape=polyline.encode(pts),
+            name=_display_name(e.get("names") or []),
             min_lat=min(lats), min_lon=min(lons), max_lat=max(lats), max_lon=max(lons),
         ))
     return out
@@ -190,7 +198,8 @@ CREATE TABLE IF NOT EXISTS edge_geom (
     min_lat    REAL NOT NULL,
     min_lon    REAL NOT NULL,
     max_lat    REAL NOT NULL,
-    max_lon    REAL NOT NULL
+    max_lon    REAL NOT NULL,
+    name       TEXT
 );
 CREATE INDEX IF NOT EXISTS edge_geom_bbox ON edge_geom (min_lat, max_lat, min_lon, max_lon);
 """
@@ -216,6 +225,11 @@ class ProbeStore:
         self.path = str(path)
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
+            # Хуучин санд гудамжны нэрийн багана байхгүй байж болно.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(edge_geom)")}
+            if "name" not in columns:
+                db.execute("ALTER TABLE edge_geom ADD COLUMN name TEXT")
+                db.commit()
 
     def add(self, samples: Sequence[SpeedSample]) -> None:
         rows = [
@@ -228,11 +242,16 @@ class ProbeStore:
 
     def add_geometries(self, geoms: Sequence[EdgeGeometry]) -> None:
         rows = [
-            (g.edge_id, g.way_id, g.road_class, g.shape, g.min_lat, g.min_lon, g.max_lat, g.max_lon)
+            (g.edge_id, g.way_id, g.road_class, g.shape, g.min_lat, g.min_lon, g.max_lat, g.max_lon, g.name)
             for g in geoms
         ]
         with closing(sqlite3.connect(self.path)) as db:
-            db.executemany("INSERT OR IGNORE INTO edge_geom VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            db.executemany(
+                "INSERT OR IGNORE INTO edge_geom "
+                "(edge_id, way_id, road_class, shape, min_lat, min_lon, max_lat, max_lon, name) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
             db.commit()
 
     def observed_in_bbox(
@@ -241,12 +260,12 @@ class ProbeStore:
         buckets: Sequence[int],
         bbox: tuple[float, float, float, float],
         limit: int = 5000,
-    ) -> list[tuple[int, Optional[str], str, int, float]]:
-        """Хүрээнд орох, өгөгдсөн цагт хэмжилттэй хэсгүүд: (edge_id, road_class, shape, n, sum_inv_kmh)."""
+    ) -> list[tuple[int, Optional[str], str, Optional[str], int, float]]:
+        """Хүрээнд орох, өгөгдсөн цагт хэмжилттэй хэсгүүд: (edge_id, road_class, shape, name, n, sum_inv_kmh)."""
         south, west, north, east = bbox
         bks = sorted(set(buckets))
         sql = (
-            "SELECT g.edge_id, g.road_class, g.shape, SUM(s.n), SUM(s.sum_inv_kmh) "
+            "SELECT g.edge_id, g.road_class, g.shape, g.name, SUM(s.n), SUM(s.sum_inv_kmh) "
             "FROM edge_geom g JOIN edge_speed s ON s.edge_id = g.edge_id "
             f"WHERE s.weekday = ? AND s.bucket IN ({','.join('?' * len(bks))}) "
             "AND g.max_lat >= ? AND g.min_lat <= ? AND g.max_lon >= ? AND g.min_lon <= ? "
