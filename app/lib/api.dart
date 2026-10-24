@@ -24,24 +24,61 @@ class Api {
   final http.Client _client;
   final String _baseUrl;
 
+  static const _json = {'Content-Type': 'application/json'};
+
   Future<RouteResult> route({
     required GeoPoint start,
     required GeoPoint end,
     int? plateDigit,
   }) async {
+    final body = await _request(() => _client.post(
+          Uri.parse('$_baseUrl/route'),
+          headers: _json,
+          body: jsonEncode({
+            'start': {'lat': start.lat, 'lon': start.lon},
+            'end': {'lat': end.lat, 'lon': end.lon},
+            'plate_digit': plateDigit,
+          }),
+        ));
+    return RouteResult.fromJson(body as Map<String, dynamic>);
+  }
+
+  Future<List<Place>> search(String query, {GeoPoint? near}) async {
+    final uri = Uri.parse('$_baseUrl/search').replace(queryParameters: {
+      'q': query,
+      if (near != null) 'lat': '${near.lat}',
+      if (near != null) 'lon': '${near.lon}',
+    });
+    final body = await _request(() => _client.get(uri));
+    return [for (final p in body as List) Place.fromJson(p as Map<String, dynamic>)];
+  }
+
+  /// Өнөөдрийн (одоогийн) хязгаарлалт.
+  Future<RestrictionInfo> restriction(int digit) async {
+    final uri = Uri.parse('$_baseUrl/restriction').replace(queryParameters: {'digit': '$digit'});
+    final body = await _request(() => _client.get(uri));
+    return RestrictionInfo.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Аяллын (тайрсан) GPS цэгүүдийг түгжрэлийн тооцоонд илгээнэ.
+  Future<void> uploadProbes(List<ProbePoint> points) async {
+    await _request(
+      () => _client.post(
+        Uri.parse('$_baseUrl/probes'),
+        headers: _json,
+        body: jsonEncode({'points': [for (final p in points) p.toJson()]}),
+      ),
+      timeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<Object?> _request(
+    Future<http.Response> Function() send, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
     final http.Response res;
     try {
-      res = await _client
-          .post(
-            Uri.parse('$_baseUrl/route'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'start': {'lat': start.lat, 'lon': start.lon},
-              'end': {'lat': end.lat, 'lon': end.lon},
-              'plate_digit': plateDigit,
-            }),
-          )
-          .timeout(const Duration(seconds: 20));
+      res = await send().timeout(timeout);
     } on TimeoutException {
       throw ApiException('Сервер хариу өгөхгүй байна. Интернэтээ шалгаад дахин оролдоно уу.');
     } on Exception {
@@ -59,20 +96,6 @@ class Api {
       final detail = body is Map ? body['detail'] : null;
       throw ApiException(detail is String ? detail : 'Алдаа гарлаа (${res.statusCode}).');
     }
-    return RouteResult.fromJson(body as Map<String, dynamic>);
-  }
-
-  /// Аяллын (тайрсан) GPS цэгүүдийг түгжрэлийн тооцоонд илгээнэ.
-  Future<void> uploadProbes(List<ProbePoint> points) async {
-    final res = await _client
-        .post(
-          Uri.parse('$_baseUrl/probes'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'points': [for (final p in points) p.toJson()]}),
-        )
-        .timeout(const Duration(seconds: 30));
-    if (res.statusCode != 200) {
-      throw ApiException('Түгжрэлийн мэдээлэл илгээж чадсангүй (${res.statusCode}).');
-    }
+    return body;
   }
 }

@@ -9,9 +9,10 @@ from typing import List, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from . import config, polyline, probes, restrictions
+from . import config, polyline, probes, restrictions, traffic
 from .instructions_mn import build_steps
 from .landmarks import Landmarks
+from .search import Geocoder, GeocoderUnavailable
 from .valhalla import ValhallaClient, ValhallaError, ValhallaUnavailable, build_route_body
 from .zones import Zones
 
@@ -21,6 +22,7 @@ RULES = restrictions.load_rules(config.RESTRICTIONS_FILE)
 ZONES = Zones.load(config.ZONES_FILE)
 LANDMARKS = Landmarks.load(config.LANDMARKS_FILE)
 STORE = probes.ProbeStore(config.PROBES_DB)
+GEOCODER = Geocoder(config.NOMINATIM_URL)
 
 MSG_VALHALLA_DOWN = "Маршрутын сервер ажиллахгүй байна. Түр хүлээгээд дахин оролдоно уу."
 MSG_NO_ROUTE = "Энэ хоёр цэгийн хооронд машины зам олдсонгүй. Цэгээ зам руу ойртуулаад дахин оролдоно уу."
@@ -31,10 +33,15 @@ WARN_ENDPOINT_IN_ZONE = (
     "Хязгаарлалтын цагаар энэ бүсэд машинаар явах боломжгүй."
 )
 WARN_NO_DETOUR = "Хязгаарлалтын бүсийг тойрох зам олдсонгүй. Энгийн маршрутыг харуулж байна."
+MSG_SEARCH_DOWN = "Хайлт түр ажиллахгүй байна. Газрын зураг дээр дарж сонгоно уу."
 
 
 def get_valhalla() -> ValhallaClient:
     return ValhallaClient(config.VALHALLA_URL, config.VALHALLA_TIMEOUT_S)
+
+
+def get_geocoder() -> Geocoder:
+    return GEOCODER
 
 
 class LatLon(BaseModel):
@@ -93,6 +100,19 @@ class RouteResponse(BaseModel):
     restriction: Optional[Restriction]
     avoided_zone: bool
     warnings: List[str]
+    alternatives: int = Field(1, description="Харьцуулсан маршрутын тоо")
+    traffic_duration_min: Optional[float] = Field(
+        None, description="Цуглуулсан түгжрэлийн өгөгдлөөр тооцсон хугацаа. Өгөгдөлгүй бол null."
+    )
+    traffic_coverage: float = Field(0.0, description="Түгжрэлийн өгөгдөлтэй хэсгийн урт / нийт урт")
+
+
+class Place(BaseModel):
+    name: str
+    address: Optional[str]
+    lat: float
+    lon: float
+    distance_m: Optional[int] = None
 
 
 class ProbePointIn(BaseModel):
@@ -122,6 +142,20 @@ async def get_restriction(
     at: Optional[datetime] = Query(None, description="Шалгах цаг. Хоосон бол одоо."),
 ):
     return restrictions.check(RULES, digit, at)
+
+
+@app.get("/search", response_model=List[Place])
+async def search(
+    q: str = Query(..., min_length=2, max_length=100, description="Газрын нэр, хаяг"),
+    lat: Optional[float] = Query(None, ge=-90, le=90, description="Хэрэглэгчийн байршил (зай тооцоход)"),
+    lon: Optional[float] = Query(None, ge=-180, le=180),
+    geocoder: Geocoder = Depends(get_geocoder),
+):
+    near = (lat, lon) if lat is not None and lon is not None else None
+    try:
+        return await geocoder.search(q, near)
+    except GeocoderUnavailable:
+        raise HTTPException(status_code=503, detail=MSG_SEARCH_DOWN)
 
 
 async def _call_valhalla(valhalla: ValhallaClient, body: dict) -> dict:
@@ -154,8 +188,7 @@ async def route(req: RouteRequest, valhalla: ValhallaClient = Depends(get_valhal
                 exclude = ZONES.exclude_polygons()
 
     start, end = (req.start.lat, req.start.lon), (req.end.lat, req.end.lon)
-    depart_local = when if req.depart_at else None
-    body = build_route_body(start, end, exclude, depart_local)
+    body = build_route_body(start, end, exclude)
 
     try:
         data = await _call_valhalla(valhalla, body)
@@ -165,13 +198,38 @@ async def route(req: RouteRequest, valhalla: ValhallaClient = Depends(get_valhal
         # Бүсийг тойрох боломжгүй үед энгийн маршрутыг санал болгоно.
         warnings.append(WARN_NO_DETOUR)
         exclude = None
-        data = await _call_valhalla(valhalla, build_route_body(start, end, None, depart_local))
+        data = await _call_valhalla(valhalla, build_route_body(start, end, None))
 
-    return _route_response(data, restriction, exclude is not None, warnings)
+    trips = [data["trip"]] + [alt["trip"] for alt in data.get("alternates", [])]
+    trip, estimate = await _fastest_with_traffic(valhalla, trips, when)
+    response = _route_response(trip, restriction, exclude is not None, warnings)
+    response["alternatives"] = len(trips)
+    if estimate is not None and estimate.coverage > 0:
+        response["traffic_duration_min"] = round(estimate.duration_s / 60, 1)
+        response["traffic_coverage"] = round(estimate.coverage, 2)
+    return response
 
 
-def _route_response(data: dict, restriction: Optional[dict], avoided_zone: bool, warnings: List[str]) -> dict:
-    trip = data["trip"]
+async def _fastest_with_traffic(valhalla: ValhallaClient, trips: List[dict], when: datetime):
+    """Маршрут бүрийн түгжрэлтэй хугацааг бидний өгөгдлөөр тооцож, хамгийн хурданыг сонгоно.
+
+    Өгөгдөл огт байхгүй, эсвэл Valhalla хариу өгөхгүй бол Valhalla-гийн эхний маршрутыг буцаана.
+    """
+    if not STORE.has_data():
+        return trips[0], None
+    best = None
+    for trip in trips:
+        try:
+            walked = await valhalla.trace_attributes(traffic.edge_walk_request(trip["legs"][0]["shape"]))
+        except (ValhallaError, ValhallaUnavailable):
+            continue
+        est = traffic.estimate(walked.get("edges", []), STORE, when, trip["summary"]["time"])
+        if best is None or est.duration_s < best[1].duration_s:
+            best = (trip, est)
+    return best if best is not None else (trips[0], None)
+
+
+def _route_response(trip: dict, restriction: Optional[dict], avoided_zone: bool, warnings: List[str]) -> dict:
     leg = trip["legs"][0]
     shape = polyline.decode(leg["shape"], precision=6)
     summary = trip["summary"]

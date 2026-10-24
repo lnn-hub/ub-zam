@@ -13,6 +13,23 @@ class GeoPoint {
 
 double _d(Object? v) => (v as num).toDouble();
 
+/// Хайлтын үр дүн эсвэл газрын зураг дээр сонгосон цэг.
+class Place {
+  const Place({required this.name, required this.point, this.address, this.distanceM});
+
+  factory Place.fromJson(Map<String, dynamic> j) => Place(
+        name: j['name'] as String,
+        address: j['address'] as String?,
+        point: GeoPoint(_d(j['lat']), _d(j['lon'])),
+        distanceM: j['distance_m'] == null ? null : _d(j['distance_m']),
+      );
+
+  final String name;
+  final String? address;
+  final GeoPoint point;
+  final double? distanceM;
+}
+
 class RouteStep {
   const RouteStep({
     required this.index,
@@ -101,6 +118,9 @@ class RouteResult {
     required this.avoidedZone,
     required this.warnings,
     this.restriction,
+    this.trafficDurationMin,
+    this.trafficCoverage = 0,
+    this.alternatives = 1,
   });
 
   factory RouteResult.fromJson(Map<String, dynamic> j) => RouteResult(
@@ -117,6 +137,10 @@ class RouteResult {
             : RestrictionInfo.fromJson(j['restriction'] as Map<String, dynamic>),
         avoidedZone: j['avoided_zone'] as bool? ?? false,
         warnings: [for (final w in j['warnings'] as List? ?? const []) w as String],
+        trafficDurationMin:
+            j['traffic_duration_min'] == null ? null : _d(j['traffic_duration_min']),
+        trafficCoverage: j['traffic_coverage'] == null ? 0 : _d(j['traffic_coverage']),
+        alternatives: j['alternatives'] as int? ?? 1,
       );
 
   final double distanceKm;
@@ -128,4 +152,16 @@ class RouteResult {
   final RestrictionInfo? restriction;
   final bool avoidedZone;
   final List<String> warnings;
+
+  /// Цуглуулсан түгжрэлийн өгөгдлөөр тооцсон хугацаа. Өгөгдөлгүй бол null.
+  final double? trafficDurationMin;
+
+  /// Маршрутын хэдэн хувьд түгжрэлийн өгөгдөл байгаа (0–1).
+  final double trafficCoverage;
+
+  /// Хэдэн маршрутыг харьцуулж энийг сонгосон.
+  final int alternatives;
+
+  /// Харуулах хугацаа: түгжрэлтэй тооцоо байвал түүнийг.
+  double get bestDurationMin => trafficDurationMin ?? durationMin;
 }

@@ -1,7 +1,6 @@
 """Valhalla маршрутын серверийн клиент."""
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Optional
 
 import httpx
@@ -62,8 +61,9 @@ def build_route_body(
     start: tuple[float, float],
     end: tuple[float, float],
     exclude_polygons: Optional[list] = None,
-    depart_local: Optional[datetime] = None,
 ) -> dict:
+    """Гарах цагийг (date_time) Valhalla руу илгээхгүй: тэр үед Valhalla өөр маршрут
+    (alternates) тооцдоггүй. Цагаас хамаарсан хугацааг traffic.py өөрөө тооцно."""
     body: dict = {
         "locations": [
             {"lat": start[0], "lon": start[1]},
@@ -71,10 +71,9 @@ def build_route_body(
         ],
         "costing": "auto",
         "units": "kilometers",
+        # Түгжрэлийн өгөгдлөөр харьцуулахын тулд өөр 2 маршрут хүртэл авна.
+        "alternates": 2,
     }
     if exclude_polygons:
         body["exclude_polygons"] = exclude_polygons
-    if depart_local is not None:
-        # type 1 = гарах цаг. Түгжрэлийн (traffic) tile нэмэгдсэний дараа хугацаанд нөлөөлнө.
-        body["date_time"] = {"type": 1, "value": depart_local.strftime("%Y-%m-%dT%H:%M")}
     return body

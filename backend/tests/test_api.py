@@ -5,7 +5,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main, polyline
+from app import main, polyline, probes
 from app.valhalla import ValhallaClient
 from app.zones import Zones
 
@@ -51,7 +51,10 @@ class FakeValhalla:
 
 
 @pytest.fixture
-def fake(monkeypatch):
+def fake(monkeypatch, tmp_path):
+    # Түгжрэлийн өгөгдөлгүй сан: маршрутыг харьцуулах нэмэлт дуудлага хийгдэхгүй.
+    monkeypatch.setattr(main, "STORE", probes.ProbeStore(tmp_path / "empty.sqlite3"))
+
     def install(responses, zones=Zones([])):
         valhalla = FakeValhalla(responses)
         main.app.dependency_overrides[main.get_valhalla] = valhalla.client
@@ -85,7 +88,8 @@ def test_zone_is_excluded_when_restricted(fake):
     assert r.json()["avoided_zone"] is True
     sent = valhalla.requests[0]
     assert sent["exclude_polygons"] == ZONE.exclude_polygons()
-    assert sent["date_time"] == {"type": 1, "value": "2026-10-26T09:00"}
+    assert sent["alternates"] == 2
+    assert "date_time" not in sent  # date_time-тай үед Valhalla alternates өгдөггүй
 
 
 def test_zone_not_excluded_for_free_plate(fake):

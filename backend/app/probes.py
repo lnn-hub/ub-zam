@@ -164,6 +164,25 @@ class ProbeStore:
             db.executemany(UPSERT, rows)
             db.commit()
 
+    def has_data(self) -> bool:
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT 1 FROM edge_speed LIMIT 1").fetchone() is not None
+
+    def bucket_speeds(
+        self, edge_ids: Sequence[int], weekday: int, buckets: Sequence[int]
+    ) -> dict[tuple[int, int], tuple[int, float]]:
+        """(edge_id, bucket) → (n, sum_inv_kmh) — өгөгдсөн гараг, 5 минутуудаар."""
+        if not edge_ids or not buckets:
+            return {}
+        ids, bks = sorted(set(edge_ids)), sorted(set(buckets))
+        sql = (
+            "SELECT edge_id, bucket, n, sum_inv_kmh FROM edge_speed WHERE weekday = ? "
+            f"AND edge_id IN ({','.join('?' * len(ids))}) AND bucket IN ({','.join('?' * len(bks))})"
+        )
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute(sql, (weekday, *ids, *bks)).fetchall()
+        return {(e, b): (n, inv) for e, b, n, inv in rows}
+
     def summary(self) -> dict:
         with closing(sqlite3.connect(self.path)) as db:
             edges, observations = db.execute(

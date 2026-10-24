@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'screens/map_screen.dart';
+import 'theme.dart';
 
 void main() {
   runApp(const UbZamApp());
@@ -14,7 +15,9 @@ class UbZamApp extends StatelessWidget {
     return MaterialApp(
       title: 'УБ Зам',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: Colors.green, useMaterial3: true),
+      theme: buildTheme(Brightness.light),
+      darkTheme: buildTheme(Brightness.dark),
+      themeMode: ThemeMode.system,
       home: const MapScreen(),
     );
   }
