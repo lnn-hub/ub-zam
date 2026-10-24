@@ -1,0 +1,26 @@
+name: ub_zam
+description: Улаанбаатарын жолооч нарт зориулсан, монгол хэлтэй навигаци.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_map: ^8.1.0
+  latlong2: '>=0.9.1 <0.11.0'
+  http: ^1.2.2
+  geolocator: ^14.0.0
+  flutter_tts: ^4.2.0
+  shared_preferences: ^2.3.0
+  wakelock_plus: ^1.2.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

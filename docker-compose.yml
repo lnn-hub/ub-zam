@@ -1,0 +1,16 @@
+services:
+  valhalla:
+    image: ghcr.io/valhalla/valhalla-scripted:latest
+    container_name: valhalla
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./valhalla_data:/custom_files
+    environment:
+      # Анх асаахад Монголын OSM-ийг татаж tile бэлтгэнэ (10–30 минут).
+      - tile_urls=https://download.geofabrik.de/asia/mongolia-latest.osm.pbf
+      - use_tiles_ignore_pbf=True
+      - build_admins=True
+      - build_time_zones=True
+      - serve_tiles=True
+    restart: unless-stopped

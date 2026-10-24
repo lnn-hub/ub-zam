@@ -1,0 +1,22 @@
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Valhalla-гийн газрын зураг, tile (хэдэн зуун MB)
+valhalla_data/
+
+# Flutter / Dart
+app/.dart_tool/
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+
+# Нууц түлхүүр, орчин
+.env
+*.env
+
+# Систем
+.DS_Store
+.idea/

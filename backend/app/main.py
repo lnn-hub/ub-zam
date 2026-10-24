@@ -1,0 +1,166 @@
+"""УБ Зам backend.
+
+Ажиллуулах:  uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+Турших:      http://localhost:8000/docs
+"""
+from datetime import datetime
+from typing import List, Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from . import config, polyline, restrictions
+from .instructions_mn import build_steps
+from .landmarks import Landmarks
+from .valhalla import ValhallaClient, ValhallaError, ValhallaUnavailable, build_route_body
+from .zones import Zones
+
+app = FastAPI(title="УБ Зам API", version="0.1.0")
+
+RULES = restrictions.load_rules(config.RESTRICTIONS_FILE)
+ZONES = Zones.load(config.ZONES_FILE)
+LANDMARKS = Landmarks.load(config.LANDMARKS_FILE)
+
+MSG_VALHALLA_DOWN = "Маршрутын сервер ажиллахгүй байна. Түр хүлээгээд дахин оролдоно уу."
+MSG_NO_ROUTE = "Энэ хоёр цэгийн хооронд машины зам олдсонгүй. Цэгээ зам руу ойртуулаад дахин оролдоно уу."
+MSG_ROUTE_FAILED = "Маршрут тооцоход алдаа гарлаа."
+WARN_NO_ZONE = "Хязгаарлалтын бүсийн хил тохируулагдаагүй тул бүсийг тойрох маршрут тооцоогүй."
+WARN_ENDPOINT_IN_ZONE = (
+    "Эхлэх эсвэл очих цэг хязгаарлалтын бүсэд байна. "
+    "Хязгаарлалтын цагаар энэ бүсэд машинаар явах боломжгүй."
+)
+WARN_NO_DETOUR = "Хязгаарлалтын бүсийг тойрох зам олдсонгүй. Энгийн маршрутыг харуулж байна."
+
+
+def get_valhalla() -> ValhallaClient:
+    return ValhallaClient(config.VALHALLA_URL, config.VALHALLA_TIMEOUT_S)
+
+
+class LatLon(BaseModel):
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
+
+
+class RouteRequest(BaseModel):
+    start: LatLon
+    end: LatLon
+    plate_digit: Optional[int] = Field(None, ge=0, le=9, description="Машины дугаарын сүүлийн цифр")
+    avoid_zone: bool = Field(True, description="Хязгаарлалтын цагаар бүсийг тойрох эсэх")
+    depart_at: Optional[datetime] = Field(None, description="Гарах цаг. Хоосон бол одоо.")
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [{
+                "start": {"lat": 47.9188, "lon": 106.9176},
+                "end": {"lat": 47.8870, "lon": 106.9120},
+                "plate_digit": 3,
+            }]
+        }
+    }
+
+
+class Restriction(BaseModel):
+    plate_digit: int
+    date: str
+    rule: str
+    restricted_today: bool
+    active_now: bool
+    hours: Optional[str]
+    message: str
+
+
+class Step(BaseModel):
+    index: int
+    type: int
+    action: str
+    text: str
+    list_text: str
+    street: Optional[str]
+    length_m: int
+    shape_index: int
+    lat: float
+    lon: float
+    quiet: bool
+    landmark: Optional[str]
+
+
+class RouteResponse(BaseModel):
+    distance_km: float
+    duration_min: float = Field(..., description="Түгжрэлгүй үеийн хугацаа")
+    shape: List[List[float]] = Field(..., description="[[lat, lon], ...]")
+    steps: List[Step]
+    restriction: Optional[Restriction]
+    avoided_zone: bool
+    warnings: List[str]
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True}
+
+
+@app.get("/restriction", response_model=Restriction)
+async def get_restriction(
+    digit: int = Query(..., ge=0, le=9, description="Дугаарын сүүлийн цифр"),
+    at: Optional[datetime] = Query(None, description="Шалгах цаг. Хоосон бол одоо."),
+):
+    return restrictions.check(RULES, digit, at)
+
+
+async def _call_valhalla(valhalla: ValhallaClient, body: dict) -> dict:
+    try:
+        return await valhalla.route(body)
+    except ValhallaUnavailable:
+        raise HTTPException(status_code=503, detail=MSG_VALHALLA_DOWN)
+    except ValhallaError as exc:
+        # Valhalla 400 = цэг замаас хол, эсвэл зам олдсонгүй
+        if exc.status == 400:
+            raise HTTPException(status_code=404, detail=MSG_NO_ROUTE)
+        raise HTTPException(status_code=502, detail=MSG_ROUTE_FAILED)
+
+
+@app.post("/route", response_model=RouteResponse)
+async def route(req: RouteRequest, valhalla: ValhallaClient = Depends(get_valhalla)):
+    when = restrictions.to_local(RULES, req.depart_at)
+    restriction = None
+    warnings: List[str] = []
+    exclude = None
+
+    if req.plate_digit is not None:
+        restriction = restrictions.check(RULES, req.plate_digit, when)
+        if restriction["active_now"] and req.avoid_zone:
+            if ZONES.empty:
+                warnings.append(WARN_NO_ZONE)
+            elif ZONES.contains(req.start.lat, req.start.lon) or ZONES.contains(req.end.lat, req.end.lon):
+                warnings.append(WARN_ENDPOINT_IN_ZONE)
+            else:
+                exclude = ZONES.exclude_polygons()
+
+    start, end = (req.start.lat, req.start.lon), (req.end.lat, req.end.lon)
+    depart_local = when if req.depart_at else None
+    body = build_route_body(start, end, exclude, depart_local)
+
+    try:
+        data = await _call_valhalla(valhalla, body)
+    except HTTPException as exc:
+        if exclude is None or exc.status_code != 404:
+            raise
+        # Бүсийг тойрох боломжгүй үед энгийн маршрутыг санал болгоно.
+        warnings.append(WARN_NO_DETOUR)
+        exclude = None
+        data = await _call_valhalla(valhalla, build_route_body(start, end, None, depart_local))
+
+    trip = data["trip"]
+    leg = trip["legs"][0]
+    shape = polyline.decode(leg["shape"], precision=6)
+    summary = trip["summary"]
+
+    return {
+        "distance_km": round(summary["length"], 2),
+        "duration_min": round(summary["time"] / 60, 1),
+        "shape": [[round(lat, 6), round(lon, 6)] for lat, lon in shape],
+        "steps": build_steps(leg["maneuvers"], shape, LANDMARKS),
+        "restriction": restriction,
+        "avoided_zone": exclude is not None,
+        "warnings": warnings,
+    }
