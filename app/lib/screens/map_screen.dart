@@ -24,6 +24,9 @@ import 'search_screen.dart';
 
 LatLng _ll(GeoPoint p) => LatLng(p.lat, p.lon);
 
+/// Release build дээр "Туршилтаар явуулах" товчийг харуулах: --dart-define=SIMULATE=true
+const bool _simulateButton = bool.fromEnvironment('SIMULATE');
+
 /// Нүүр дэлгэц: газрын зураг, хайлт, маршрут, алхам алхмаар навигаци.
 ///
 /// Эхлэл нь хэрэглэгчийн одоогийн байршил. Газрын зураг дээр дарвал очих газар,
@@ -694,7 +697,7 @@ class _MapScreenState extends State<MapScreen> {
       onClose: _clearRoute,
       onStart: () => _startNavigation(),
       onSteps: _showSteps,
-      onSimulate: kDebugMode ? () => _startNavigation(simulate: true) : null,
+      onSimulate: kDebugMode || _simulateButton ? () => _startNavigation(simulate: true) : null,
     );
   }
 
