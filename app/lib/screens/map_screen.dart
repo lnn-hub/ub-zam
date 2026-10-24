@@ -13,6 +13,7 @@ import '../models.dart';
 import '../nav/navigation_engine.dart';
 import '../nav/simulator.dart';
 import '../settings_store.dart';
+import '../theme.dart';
 import '../traffic/trip_recorder.dart';
 import '../voice.dart';
 import '../widgets/maneuver_icon.dart';
@@ -58,6 +59,12 @@ class _MapScreenState extends State<MapScreen> {
   bool? _shareTraffic;
   RestrictionInfo? _today;
 
+  // Түгжрэлийн давхарга
+  bool _showTraffic = false;
+  List<TrafficSegment> _traffic = const [];
+  Timer? _trafficDebounce;
+  Timer? _trafficRefresh;
+
   // Навигаци
   NavigationEngine? _engine;
   NavUpdate? _nav;
@@ -84,6 +91,8 @@ class _MapScreenState extends State<MapScreen> {
 
   @override
   void dispose() {
+    _trafficDebounce?.cancel();
+    _trafficRefresh?.cancel();
     _positionSub?.cancel();
     _stopTracking();
     _voice.stop();
@@ -243,6 +252,37 @@ class _MapScreenState extends State<MapScreen> {
       return;
     }
     _map.move(_ll(p), 16);
+  }
+
+  // ---------- Түгжрэлийн давхарга ----------
+
+  void _toggleTraffic() {
+    setState(() => _showTraffic = !_showTraffic);
+    _trafficRefresh?.cancel();
+    if (_showTraffic) {
+      _loadTraffic();
+      _trafficRefresh = Timer.periodic(const Duration(minutes: 2), (_) => _loadTraffic());
+    } else {
+      setState(() => _traffic = const []);
+    }
+  }
+
+  void _onCameraMoved() {
+    if (!_showTraffic) return;
+    _trafficDebounce?.cancel();
+    _trafficDebounce = Timer(const Duration(milliseconds: 700), _loadTraffic);
+  }
+
+  Future<void> _loadTraffic() async {
+    final b = _map.camera.visibleBounds;
+    // Хэт холоос харж байвал (серверийн хязгаар 0.6°) ачаалахгүй.
+    if (b.north - b.south > 0.6 || b.east - b.west > 0.6) return;
+    try {
+      final segs = await _api.trafficMap(south: b.south, west: b.west, north: b.north, east: b.east);
+      if (mounted && _showTraffic) setState(() => _traffic = segs);
+    } on ApiException {
+      // Давхарга түр харагдахгүй, бусад нь хэвийн.
+    }
   }
 
   // ---------- Маршрут ----------
@@ -461,6 +501,7 @@ class _MapScreenState extends State<MapScreen> {
               onLongPress: _onLongPress,
               onPositionChanged: (camera, hasGesture) {
                 if (hasGesture && _navigating && _follow) setState(() => _follow = false);
+                _onCameraMoved();
               },
             ),
             children: [
@@ -469,6 +510,17 @@ class _MapScreenState extends State<MapScreen> {
                 userAgentPackageName: appPackageName,
                 tileBuilder: dark ? darkModeTileBuilder : null,
               ),
+              if (_showTraffic && _traffic.isNotEmpty)
+                PolylineLayer(
+                  polylines: [
+                    for (final s in _traffic)
+                      Polyline(
+                        points: [for (final p in s.shape) _ll(p)],
+                        strokeWidth: 5,
+                        color: trafficColor(s.level),
+                      ),
+                  ],
+                ),
               if (route != null)
                 PolylineLayer(
                   polylines: [
@@ -527,6 +579,17 @@ class _MapScreenState extends State<MapScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 0, 20, 10),
+                    child: FloatingActionButton.small(
+                      heroTag: 'traffic',
+                      onPressed: _toggleTraffic,
+                      tooltip: 'Түгжрэл',
+                      backgroundColor: _showTraffic ? theme.colorScheme.primary : null,
+                      foregroundColor: _showTraffic ? theme.colorScheme.onPrimary : null,
+                      child: const Icon(Icons.traffic),
+                    ),
+                  ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(0, 0, 16, 12),
                     child: FloatingActionButton(
@@ -600,6 +663,11 @@ class _MapScreenState extends State<MapScreen> {
               padding: const EdgeInsets.only(top: 8),
               child: RestrictionChip(info: _today!),
             ),
+          if (_showTraffic)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: _TrafficLegend(empty: _traffic.isEmpty),
+            ),
         ],
       ),
     );
@@ -643,6 +711,48 @@ class _MapScreenState extends State<MapScreen> {
       remainingMin: minutes,
       arrived: update?.arrived ?? false,
       onStop: _endNavigation,
+    );
+  }
+}
+
+class _TrafficLegend extends StatelessWidget {
+  const _TrafficLegend({required this.empty});
+
+  final bool empty;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surface,
+      elevation: 3,
+      borderRadius: BorderRadius.circular(20),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: empty
+            ? const Text('Энэ хэсэгт одоогоор түгжрэлийн мэдээлэл алга')
+            : Wrap(
+                spacing: 10,
+                children: [
+                  for (final level in TrafficLevel.values)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 14,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: trafficColor(level),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(trafficLabels[level]!, style: theme.textTheme.bodySmall),
+                      ],
+                    ),
+                ],
+              ),
+      ),
     );
   }
 }

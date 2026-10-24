@@ -17,6 +17,7 @@ from typing import Optional, Sequence
 
 from zoneinfo import ZoneInfo
 
+from . import polyline
 from .geo import haversine_m
 
 TRIM_M = 200
@@ -33,6 +34,18 @@ class ProbePoint:
     lon: float
     time: float  # unix секунд
     accuracy_m: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class EdgeGeometry:
+    edge_id: int
+    way_id: Optional[int]
+    road_class: Optional[str]
+    shape: str  # encoded polyline, precision 6
+    min_lat: float
+    min_lon: float
+    max_lat: float
+    max_lon: float
 
 
 @dataclass(frozen=True)
@@ -76,10 +89,45 @@ def trace_request(points: Sequence[ProbePoint]) -> dict:
         "use_timestamps": True,
         "units": "kilometers",
         "filters": {
-            "attributes": ["edge.id", "edge.way_id", "edge.length", "node.elapsed_time"],
+            "attributes": [
+                "edge.id", "edge.way_id", "edge.length", "edge.road_class",
+                "edge.begin_shape_index", "edge.end_shape_index", "node.elapsed_time", "shape",
+            ],
             "action": "include",
         },
     }
+
+
+def _interior_edges(response: dict) -> list[dict]:
+    """Бүтэн туулсан (эхний, сүүлийнхээс бусад), хангалттай урт хэсгүүд."""
+    edges = response.get("edges", [])
+    return [
+        e for e in edges[1:-1]
+        if "id" in e and e.get("length", 0.0) * 1000 >= MIN_EDGE_M
+    ]
+
+
+def edge_geometries(response: dict) -> list[EdgeGeometry]:
+    """Газрын зураг дээр түгжрэлийг зурахад хэрэгтэй хэсэг бүрийн хэлбэр."""
+    encoded = response.get("shape")
+    if not encoded:
+        return []
+    points = polyline.decode(encoded, precision=6)
+    out = []
+    for e in _interior_edges(response):
+        b, end = e.get("begin_shape_index"), e.get("end_shape_index")
+        if b is None or end is None or end <= b or end >= len(points):
+            continue
+        pts = points[b:end + 1]
+        lats, lons = [p[0] for p in pts], [p[1] for p in pts]
+        out.append(EdgeGeometry(
+            edge_id=int(e["id"]),
+            way_id=e.get("way_id"),
+            road_class=e.get("road_class"),
+            shape=polyline.encode(pts),
+            min_lat=min(lats), min_lon=min(lons), max_lat=max(lats), max_lon=max(lons),
+        ))
+    return out
 
 
 def edge_speeds(response: dict, points: Sequence[ProbePoint], tz: ZoneInfo) -> list[SpeedSample]:
@@ -92,14 +140,17 @@ def edge_speeds(response: dict, points: Sequence[ProbePoint], tz: ZoneInfo) -> l
     edges = response.get("edges", [])
     if not points or len(edges) < 3:
         return []
+    wanted = {id(e) for e in _interior_edges(response)}
     start = points[0].time
     samples: list[SpeedSample] = []
     # (өмнөх, одоогийн) хос: одоогийнх нь эхний, сүүлийнхээс бусад хэсэг
     for prev, edge in zip(edges, edges[1:-1]):
+        if id(edge) not in wanted:
+            continue
         t0 = prev.get("end_node", {}).get("elapsed_time")
         t1 = edge.get("end_node", {}).get("elapsed_time")
-        length_m = edge.get("length", 0.0) * 1000
-        if t0 is None or t1 is None or "id" not in edge or length_m < MIN_EDGE_M:
+        length_m = edge["length"] * 1000
+        if t0 is None or t1 is None:
             continue
         dt = t1 - t0
         if dt <= 0:
@@ -131,6 +182,17 @@ CREATE TABLE IF NOT EXISTS edge_speed (
     length_m    REAL,
     PRIMARY KEY (edge_id, weekday, bucket)
 );
+CREATE TABLE IF NOT EXISTS edge_geom (
+    edge_id    INTEGER PRIMARY KEY,
+    way_id     INTEGER,
+    road_class TEXT,
+    shape      TEXT NOT NULL,
+    min_lat    REAL NOT NULL,
+    min_lon    REAL NOT NULL,
+    max_lat    REAL NOT NULL,
+    max_lon    REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS edge_geom_bbox ON edge_geom (min_lat, max_lat, min_lon, max_lon);
 """
 
 UPSERT = """
@@ -163,6 +225,48 @@ class ProbeStore:
         with closing(sqlite3.connect(self.path)) as db:
             db.executemany(UPSERT, rows)
             db.commit()
+
+    def add_geometries(self, geoms: Sequence[EdgeGeometry]) -> None:
+        rows = [
+            (g.edge_id, g.way_id, g.road_class, g.shape, g.min_lat, g.min_lon, g.max_lat, g.max_lon)
+            for g in geoms
+        ]
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executemany("INSERT OR IGNORE INTO edge_geom VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            db.commit()
+
+    def observed_in_bbox(
+        self,
+        weekday: int,
+        buckets: Sequence[int],
+        bbox: tuple[float, float, float, float],
+        limit: int = 5000,
+    ) -> list[tuple[int, Optional[str], str, int, float]]:
+        """Хүрээнд орох, өгөгдсөн цагт хэмжилттэй хэсгүүд: (edge_id, road_class, shape, n, sum_inv_kmh)."""
+        south, west, north, east = bbox
+        bks = sorted(set(buckets))
+        sql = (
+            "SELECT g.edge_id, g.road_class, g.shape, SUM(s.n), SUM(s.sum_inv_kmh) "
+            "FROM edge_geom g JOIN edge_speed s ON s.edge_id = g.edge_id "
+            f"WHERE s.weekday = ? AND s.bucket IN ({','.join('?' * len(bks))}) "
+            "AND g.max_lat >= ? AND g.min_lat <= ? AND g.max_lon >= ? AND g.min_lon <= ? "
+            "GROUP BY g.edge_id LIMIT ?"
+        )
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute(sql, (weekday, *bks, south, north, west, east, limit)).fetchall()
+
+    def harmonic_speeds(self, edge_ids: Sequence[int], buckets: Sequence[int]) -> dict[int, tuple[int, float]]:
+        """Бүх гарагийн өгөгдсөн 5 минутуудаар: edge_id → (n, harmonic_kmh). Шөнийн чөлөөт хурдад."""
+        if not edge_ids:
+            return {}
+        ids, bks = sorted(set(edge_ids)), sorted(set(buckets))
+        sql = (
+            "SELECT edge_id, SUM(n), SUM(n) / SUM(sum_inv_kmh) FROM edge_speed "
+            f"WHERE edge_id IN ({','.join('?' * len(ids))}) AND bucket IN ({','.join('?' * len(bks))}) "
+            "GROUP BY edge_id"
+        )
+        with closing(sqlite3.connect(self.path)) as db:
+            return {e: (n, kmh) for e, n, kmh in db.execute(sql, (*ids, *bks)).fetchall()}
 
     def has_data(self) -> bool:
         with closing(sqlite3.connect(self.path)) as db:

@@ -126,3 +126,80 @@ def test_unmatched_trace_is_not_an_error(api):
     r = client.post("/probes", json=upload_body(straight_line()))
     assert r.status_code == 200
     assert r.json()["samples"] == 0
+
+
+# ---------- Хэсгийн хэлбэр, өнгөт давхарга ----------
+
+from app import polyline, traffic  # noqa: E402
+
+SHAPE = [(LAT, round(LON + i * 0.001, 6)) for i in range(6)]
+TRACE_WITH_SHAPE = {
+    "shape": polyline.encode(SHAPE),
+    "edges": [
+        {"id": 10, "length": 0.07, "begin_shape_index": 0, "end_shape_index": 1, "end_node": {"elapsed_time": 5}},
+        {"id": 11, "length": 0.15, "road_class": "primary", "begin_shape_index": 1, "end_shape_index": 3,
+         "end_node": {"elapsed_time": 50}},
+        {"id": 12, "length": 0.15, "road_class": "residential", "begin_shape_index": 3, "end_shape_index": 5,
+         "end_node": {"elapsed_time": 80}},
+        {"id": 13, "length": 0.07, "begin_shape_index": 5, "end_shape_index": 5, "end_node": {"elapsed_time": 85}},
+    ],
+}
+
+
+def test_edge_geometries_take_interior_edges_only():
+    geoms = probes.edge_geometries(TRACE_WITH_SHAPE)
+    assert [g.edge_id for g in geoms] == [11, 12]
+    assert polyline.decode(geoms[0].shape) == SHAPE[1:4]
+    assert geoms[0].road_class == "primary"
+    assert geoms[0].min_lon == SHAPE[1][1] and geoms[0].max_lon == SHAPE[3][1]
+
+
+def test_level_thresholds():
+    assert [traffic.level_for(r) for r in (1.0, 0.75, 0.6, 0.3, 0.1)] == ["free", "free", "slow", "jam", "stopped"]
+
+
+MONDAY_0830 = datetime(2026, 10, 26, 8, 30, tzinfo=TZ)
+BBOX = (47.90, 106.89, 47.92, 106.92)
+
+
+def test_traffic_map_colors_by_free_flow(tmp_path):
+    store = probes.ProbeStore(tmp_path / "m.sqlite3")
+    store.add_geometries(probes.edge_geometries(TRACE_WITH_SHAPE))
+    store.add([
+        probes.SpeedSample(11, None, 0, 102, 12.0, 150),  # гол зам, 12 / 50 = 0.24 → stopped
+        probes.SpeedSample(12, None, 0, 102, 20.0, 150),  # гудамж, 20 / 25 = 0.8 → free
+    ])
+    segs = {s["edge_id"]: s for s in traffic.traffic_map(store, MONDAY_0830, BBOX)}
+    assert segs[11]["level"] == "stopped" and segs[11]["free_flow_kmh"] == 50
+    assert segs[12]["level"] == "free"
+    assert segs[11]["shape"][0] == [SHAPE[1][0], SHAPE[1][1]]
+
+    # Шөнийн хэмжилт хангалттай бол чөлөөт хурдыг түүгээр тооцно: 12 / 16 = 0.75 → free
+    store.add([probes.SpeedSample(11, None, 3, 1, 16.0, 150)] * 5)
+    segs = {s["edge_id"]: s for s in traffic.traffic_map(store, MONDAY_0830, BBOX)}
+    assert segs[11]["free_flow_kmh"] == 16.0
+    assert segs[11]["level"] == "free"
+
+
+def test_traffic_map_respects_bbox_and_time(tmp_path):
+    store = probes.ProbeStore(tmp_path / "m.sqlite3")
+    store.add_geometries(probes.edge_geometries(TRACE_WITH_SHAPE))
+    store.add([probes.SpeedSample(11, None, 0, 102, 12.0, 150)])
+    assert traffic.traffic_map(store, MONDAY_0830, (48.0, 107.0, 48.1, 107.1)) == []
+    assert traffic.traffic_map(store, datetime(2026, 10, 26, 14, 0, tzinfo=TZ), BBOX) == []
+
+
+def test_upload_stores_geometry_and_map_endpoint(api):
+    api(lambda request: httpx.Response(200, json=TRACE_WITH_SHAPE))
+    points = straight_line()
+    r = client.post("/probes", json=upload_body(points))
+    assert r.json()["samples"] == 2
+    m = client.get("/traffic/map", params={
+        "south": 47.90, "west": 106.89, "north": 47.92, "east": 106.92, "at": "2026-10-26T08:00:00"})
+    assert m.status_code == 200, m.text
+    assert {s["edge_id"] for s in m.json()} == {11, 12}
+
+
+def test_map_rejects_huge_bbox():
+    r = client.get("/traffic/map", params={"south": 40, "west": 90, "north": 50, "east": 120})
+    assert r.status_code == 422

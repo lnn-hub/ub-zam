@@ -13,6 +13,26 @@ class GeoPoint {
 
 double _d(Object? v) => (v as num).toDouble();
 
+enum TrafficLevel { free, slow, jam, stopped }
+
+/// Түгжрэлийн өнгөт давхаргын нэг замын хэсэг.
+class TrafficSegment {
+  const TrafficSegment({required this.shape, required this.level, required this.speedKmh});
+
+  factory TrafficSegment.fromJson(Map<String, dynamic> j) => TrafficSegment(
+        shape: [for (final p in j['shape'] as List) GeoPoint(_d((p as List)[0]), _d(p[1]))],
+        level: TrafficLevel.values.firstWhere(
+          (l) => l.name == j['level'],
+          orElse: () => TrafficLevel.free,
+        ),
+        speedKmh: _d(j['speed_kmh']),
+      );
+
+  final List<GeoPoint> shape;
+  final TrafficLevel level;
+  final double speedKmh;
+}
+
 /// Хайлтын үр дүн эсвэл газрын зураг дээр сонгосон цэг.
 class Place {
   const Place({required this.name, required this.point, this.address, this.distanceM});

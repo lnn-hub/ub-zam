@@ -265,7 +265,35 @@ async def upload_probes(body: ProbeUpload, valhalla: ValhallaClient = Depends(ge
         return {"accepted_points": len(points), "samples": 0}
     samples = probes.edge_speeds(data, points, RULES.tz)
     STORE.add(samples)
+    STORE.add_geometries(probes.edge_geometries(data))
     return {"accepted_points": len(points), "samples": len(samples)}
+
+
+class TrafficSegment(BaseModel):
+    edge_id: int
+    shape: List[List[float]] = Field(..., description="[[lat, lon], ...]")
+    speed_kmh: float
+    free_flow_kmh: float
+    level: str = Field(..., description="free (ногоон) | slow (улбар шар) | jam (улаан) | stopped (хар улаан)")
+    n: int = Field(..., description="Хэмжилтийн тоо")
+
+
+MAX_BBOX_DEG = 0.6  # Улаанбаатарыг бүхэлд нь хамрахуйц
+
+
+@app.get("/traffic/map", response_model=List[TrafficSegment])
+async def traffic_map(
+    south: float = Query(..., ge=-90, le=90),
+    west: float = Query(..., ge=-180, le=180),
+    north: float = Query(..., ge=-90, le=90),
+    east: float = Query(..., ge=-180, le=180),
+    at: Optional[datetime] = Query(None, description="Цаг. Хоосон бол одоо."),
+):
+    """Газрын зураг дээр түгжрэлийг өнгөөр харуулах замын хэсгүүд."""
+    if north <= south or east <= west or north - south > MAX_BBOX_DEG or east - west > MAX_BBOX_DEG:
+        raise HTTPException(status_code=422, detail="Газрын зургийн хүрээ буруу эсвэл хэт том байна.")
+    when = restrictions.to_local(RULES, at)
+    return traffic.traffic_map(STORE, when, (south, west, north, east))
 
 
 @app.get("/traffic/summary")

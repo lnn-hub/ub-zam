@@ -53,6 +53,23 @@ class Api {
     return [for (final p in body as List) Place.fromJson(p as Map<String, dynamic>)];
   }
 
+  /// Газрын зургийн хүрээнд орох замын хэсгүүдийн одоогийн түгжрэл.
+  Future<List<TrafficSegment>> trafficMap({
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/traffic/map').replace(queryParameters: {
+      'south': '$south',
+      'west': '$west',
+      'north': '$north',
+      'east': '$east',
+    });
+    final body = await _request(() => _client.get(uri));
+    return [for (final s in body as List) TrafficSegment.fromJson(s as Map<String, dynamic>)];
+  }
+
   /// Өнөөдрийн (одоогийн) хязгаарлалт.
   Future<RestrictionInfo> restriction(int digit) async {
     final uri = Uri.parse('$_baseUrl/restriction').replace(queryParameters: {'digit': '$digit'});

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Sequence
 
+from . import polyline
 from .probes import BUCKET_MIN, ProbeStore
 
 MIN_OBSERVATIONS = 3
@@ -77,3 +78,56 @@ def estimate(
         else:
             elapsed += base_s * scale
     return TrafficEstimate(elapsed, covered_m / total_m if total_m else 0.0)
+
+
+# ---------- Түгжрэлийн өнгөт давхарга ----------
+
+# Шөнийн хэмжилт байхгүй үед замын ангиллын чөлөөт хурд (км/ц). Valhalla-гийн хотын хурд
+# хэт бага (хоёрдогч замд ~16) тул түүнийг ашиглавал бүх зам ногоон харагдана.
+FREE_FLOW_BY_CLASS = {
+    "motorway": 80, "trunk": 60, "primary": 50, "secondary": 40,
+    "tertiary": 35, "unclassified": 30, "residential": 25,
+    "service_other": 15,
+}
+DEFAULT_FREE_FLOW = 30
+NIGHT_BUCKETS = [b for b in range(BUCKETS_PER_DAY) if b >= 23 * 12 or b < 5 * 12]
+MIN_NIGHT_OBSERVATIONS = 5
+
+# (харьцааны доод хязгаар, түвшин): одоогийн хурд / чөлөөт хурд
+LEVELS = [(0.75, "free"), (0.5, "slow"), (0.25, "jam"), (0.0, "stopped")]
+
+
+def level_for(ratio: float) -> str:
+    return next(name for limit, name in LEVELS if ratio >= limit)
+
+
+def traffic_map(
+    store: ProbeStore,
+    when: datetime,
+    bbox: tuple[float, float, float, float],
+    min_observations: int = 1,
+) -> list[dict]:
+    """Хүрээнд орох, тухайн гараг, цагт (±5 мин) хэмжилттэй замын хэсгүүд өнгөний түвшинтэй."""
+    b = _bucket(when)
+    window = [(b + d) % BUCKETS_PER_DAY for d in (-1, 0, 1)]
+    rows = [r for r in store.observed_in_bbox(when.weekday(), window, bbox) if r[3] >= min_observations]
+    night = store.harmonic_speeds([r[0] for r in rows], NIGHT_BUCKETS)
+
+    segments = []
+    for edge_id, road_class, shape, n, sum_inv in rows:
+        speed = n / sum_inv
+        night_n, night_kmh = night.get(edge_id, (0, 0.0))
+        if night_n >= MIN_NIGHT_OBSERVATIONS:
+            free_flow = night_kmh
+        else:
+            free_flow = FREE_FLOW_BY_CLASS.get(road_class or "", DEFAULT_FREE_FLOW)
+        ratio = min(speed / free_flow, 1.0) if free_flow > 0 else 1.0
+        segments.append({
+            "edge_id": edge_id,
+            "shape": [[round(lat, 6), round(lon, 6)] for lat, lon in polyline.decode(shape)],
+            "speed_kmh": round(speed, 1),
+            "free_flow_kmh": round(free_flow, 1),
+            "level": level_for(ratio),
+            "n": n,
+        })
+    return segments
