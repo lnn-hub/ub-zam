@@ -31,11 +31,18 @@ class ValhallaClient:
         self.transport = transport
 
     async def route(self, body: dict) -> dict:
+        return await self._post("/route", body)
+
+    async def trace_attributes(self, body: dict) -> dict:
+        """GPS мөрийг замын сүлжээнд тааруулж, замын хэсгүүдийг буцаана (map matching)."""
+        return await self._post("/trace_attributes", body)
+
+    async def _post(self, path: str, body: dict) -> dict:
         try:
             async with httpx.AsyncClient(
                 base_url=self.base_url, timeout=self.timeout_s, transport=self.transport
             ) as client:
-                response = await client.post("/route", json=body)
+                response = await client.post(path, json=body)
         except httpx.HTTPError as exc:
             raise ValhallaUnavailable(str(exc)) from exc
         if response.status_code != 200:

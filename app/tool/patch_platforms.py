@@ -1,9 +1,16 @@
-"""flutter create-ийн дараа Android, iOS-ийн зөвшөөрлүүдийг нэмнэ. Дахин ажиллуулахад аюулгүй."""
+"""flutter create-ийн дараа Android, iOS-ийн зөвшөөрлүүдийг нэмнэ. Дахин ажиллуулахад аюулгүй.
+
+iPhone дээр ажиллуулах бол Apple-ийн team ID-гаа өгнө:
+    DEVELOPMENT_TEAM=ABCDE12345 python3 tool/patch_platforms.py
+"""
+import os
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "android/app/src/main/AndroidManifest.xml"
 PLIST = ROOT / "ios/Runner/Info.plist"
+PBXPROJ = ROOT / "ios/Runner.xcodeproj/project.pbxproj"
 
 PERMISSIONS = [
     "android.permission.INTERNET",
@@ -19,6 +26,8 @@ TTS_QUERY = (
 
 
 def patch_manifest() -> None:
+    if not MANIFEST.exists():
+        return
     text = MANIFEST.read_text(encoding="utf-8")
     for perm in PERMISSIONS:
         if perm not in text:
@@ -49,6 +58,11 @@ def patch_plist() -> None:
             "\t<key>NSLocationWhenInUseUsageDescription</key>\n"
             "\t<string>Навигаци хийхэд таны байршил хэрэгтэй.</string>"
         )
+    if "NSLocalNetworkUsageDescription" not in text:
+        additions.append(
+            "\t<key>NSLocalNetworkUsageDescription</key>\n"
+            "\t<string>Хөгжүүлэлтийн үед компьютер дээрх сервертэй холбогдоход хэрэгтэй.</string>"
+        )
     if "NSAppTransportSecurity" not in text:
         additions.append(
             "\t<key>NSAppTransportSecurity</key>\n"
@@ -61,6 +75,23 @@ def patch_plist() -> None:
         print(f"Шинэчиллээ: {PLIST.relative_to(ROOT)}")
 
 
+def patch_team(team: str) -> None:
+    if not PBXPROJ.exists() or not team:
+        return
+    text = PBXPROJ.read_text(encoding="utf-8")
+    if "DEVELOPMENT_TEAM" in text:
+        return
+    text = re.sub(
+        r"^(\s*)(PRODUCT_BUNDLE_IDENTIFIER = )",
+        rf"\1DEVELOPMENT_TEAM = {team};\n\1\2",
+        text,
+        flags=re.MULTILINE,
+    )
+    PBXPROJ.write_text(text, encoding="utf-8")
+    print(f"Шинэчиллээ: {PBXPROJ.relative_to(ROOT)} (team {team})")
+
+
 if __name__ == "__main__":
     patch_manifest()
     patch_plist()
+    patch_team(os.environ.get("DEVELOPMENT_TEAM", ""))

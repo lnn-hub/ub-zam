@@ -9,3 +9,4 @@ VALHALLA_TIMEOUT_S = float(os.environ.get("VALHALLA_TIMEOUT_S", "15"))
 RESTRICTIONS_FILE = DATA_DIR / "restrictions.json"
 ZONES_FILE = DATA_DIR / "zones.geojson"
 LANDMARKS_FILE = DATA_DIR / "landmarks.json"
+PROBES_DB = Path(os.environ.get("UBZAM_PROBES_DB", DATA_DIR / "probes.sqlite3"))

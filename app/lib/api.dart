@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import 'config.dart';
 import 'models.dart';
+import 'traffic/trip_recorder.dart';
 
 class ApiException implements Exception {
   ApiException(this.message);
@@ -59,5 +60,19 @@ class Api {
       throw ApiException(detail is String ? detail : 'Алдаа гарлаа (${res.statusCode}).');
     }
     return RouteResult.fromJson(body as Map<String, dynamic>);
+  }
+
+  /// Аяллын (тайрсан) GPS цэгүүдийг түгжрэлийн тооцоонд илгээнэ.
+  Future<void> uploadProbes(List<ProbePoint> points) async {
+    final res = await _client
+        .post(
+          Uri.parse('$_baseUrl/probes'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'points': [for (final p in points) p.toJson()]}),
+        )
+        .timeout(const Duration(seconds: 30));
+    if (res.statusCode != 200) {
+      throw ApiException('Түгжрэлийн мэдээлэл илгээж чадсангүй (${res.statusCode}).');
+    }
   }
 }

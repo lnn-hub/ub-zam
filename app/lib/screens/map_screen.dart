@@ -14,6 +14,7 @@ import '../nav/navigation_engine.dart';
 import '../nav/phrases_mn.dart';
 import '../nav/simulator.dart';
 import '../settings_store.dart';
+import '../traffic/trip_recorder.dart';
 import '../voice.dart';
 import '../widgets/maneuver_icon.dart';
 
@@ -39,8 +40,10 @@ class _MapScreenState extends State<MapScreen> {
   bool _loading = false;
   String? _error;
   int? _plateDigit;
+  bool? _shareTraffic;
 
   NavigationEngine? _engine;
+  TripRecorder? _recorder;
   NavUpdate? _nav;
   GeoPoint? _me;
   StreamSubscription<Position>? _gps;
@@ -66,8 +69,12 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _loadSettings() async {
     final digit = await _settings.plateDigit();
+    final share = await _settings.shareTraffic();
     if (!mounted) return;
-    setState(() => _plateDigit = digit);
+    setState(() {
+      _plateDigit = digit;
+      _shareTraffic = share;
+    });
     if (digit == null) await _askPlateDigit();
   }
 
@@ -115,7 +122,10 @@ class _MapScreenState extends State<MapScreen> {
     final route = _route;
     if (route == null || route.shape.length < 2) return;
     if (!simulate && !await _ensureLocationPermission()) return;
+    // Туршилтын (симуляци) аяллыг хэзээ ч бичихгүй: хуурамч хурд түгжрэлийн өгөгдлийг бохирдуулна.
+    final record = !simulate && await _askShareTraffic();
     if (!mounted) return;
+    _recorder = record ? TripRecorder() : null;
     setState(() {
       _engine = NavigationEngine(shape: route.shape, steps: route.steps);
       _nav = null;
@@ -139,11 +149,11 @@ class _MapScreenState extends State<MapScreen> {
           distanceFilter: 3,
         ),
       ).listen(
-        (pos) => _onPosition(
-          GeoPoint(pos.latitude, pos.longitude),
-          speedMps: pos.speed < 0 ? 0 : pos.speed,
-          accuracyM: pos.accuracy,
-        ),
+        (pos) {
+          final p = GeoPoint(pos.latitude, pos.longitude);
+          _recorder?.add(p, at: pos.timestamp, accuracyM: pos.accuracy);
+          _onPosition(p, speedMps: pos.speed < 0 ? 0 : pos.speed, accuracyM: pos.accuracy);
+        },
         onError: (Object _) => _showSnack('GPS дохио алга байна.'),
       );
     }
@@ -188,6 +198,50 @@ class _MapScreenState extends State<MapScreen> {
     _simTimer?.cancel();
     _simTimer = null;
     WakelockPlus.disable();
+    _finishRecording();
+  }
+
+  void _finishRecording() {
+    final recorder = _recorder;
+    _recorder = null;
+    if (recorder == null) return;
+    final points = recorder.finish();
+    if (points.length < 10) return;
+    // Илгээж чадаагүй ч навигацид нөлөөлөхгүй.
+    _api.uploadProbes(points).catchError((Object _) {});
+  }
+
+  Future<bool> _askShareTraffic() async {
+    final saved = _shareTraffic ?? await _settings.shareTraffic();
+    if (saved != null) return saved;
+    if (!mounted) return false;
+    final agreed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Түгжрэлийн мэдээлэл хуваалцах уу?'),
+        content: const Text(
+          'Таны явсан замын хурдыг нэргүйгээр илгээж, бүх жолоочид түгжрэлгүй замыг олоход тусална.\n\n'
+          '• Зөвхөн навигаци ажиллаж байхад бичнэ\n'
+          '• Аяллын эхний, сүүлийн 200 м-ийг таны утсан дээр хасна\n'
+          '• Нэр, утасны дугаар, аяллын мөрийг хадгалахгүй, зөвхөн замын хурд үлдэнэ\n\n'
+          'Цэснээс хэзээ ч унтрааж болно.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Үгүй')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Зөвшөөрөх')),
+        ],
+      ),
+    );
+    final value = agreed ?? false;
+    await _setShareTraffic(value);
+    return value;
+  }
+
+  Future<void> _setShareTraffic(bool value) async {
+    await _settings.setShareTraffic(value);
+    if (!value) _recorder = null; // одоо бичиж буй аяллыг ч илгээхгүй
+    if (mounted) setState(() => _shareTraffic = value);
   }
 
   void _endNavigation() {
@@ -289,6 +343,15 @@ class _MapScreenState extends State<MapScreen> {
                   onPressed: _askPlateDigit,
                   icon: const Icon(Icons.directions_car),
                   label: Text(_plateDigit == null ? 'Дугаар' : 'Сүүлийн цифр: $_plateDigit'),
+                ),
+                PopupMenuButton<void>(
+                  itemBuilder: (_) => [
+                    CheckedPopupMenuItem<void>(
+                      checked: _shareTraffic == true,
+                      onTap: () => _setShareTraffic(_shareTraffic != true),
+                      child: const Text('Түгжрэлийн мэдээлэл хуваалцах'),
+                    ),
+                  ],
                 ),
               ],
             ),

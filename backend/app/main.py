@@ -9,7 +9,7 @@ from typing import List, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from . import config, polyline, restrictions
+from . import config, polyline, probes, restrictions
 from .instructions_mn import build_steps
 from .landmarks import Landmarks
 from .valhalla import ValhallaClient, ValhallaError, ValhallaUnavailable, build_route_body
@@ -20,6 +20,7 @@ app = FastAPI(title="УБ Зам API", version="0.1.0")
 RULES = restrictions.load_rules(config.RESTRICTIONS_FILE)
 ZONES = Zones.load(config.ZONES_FILE)
 LANDMARKS = Landmarks.load(config.LANDMARKS_FILE)
+STORE = probes.ProbeStore(config.PROBES_DB)
 
 MSG_VALHALLA_DOWN = "Маршрутын сервер ажиллахгүй байна. Түр хүлээгээд дахин оролдоно уу."
 MSG_NO_ROUTE = "Энэ хоёр цэгийн хооронд машины зам олдсонгүй. Цэгээ зам руу ойртуулаад дахин оролдоно уу."
@@ -94,6 +95,22 @@ class RouteResponse(BaseModel):
     warnings: List[str]
 
 
+class ProbePointIn(BaseModel):
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
+    time: float = Field(..., description="Unix секунд")
+    accuracy: Optional[float] = Field(None, ge=0, description="GPS-ийн нарийвчлал, метр")
+
+
+class ProbeUpload(BaseModel):
+    points: List[ProbePointIn] = Field(..., max_length=5000)
+
+
+class ProbeResult(BaseModel):
+    accepted_points: int
+    samples: int
+
+
 @app.get("/health")
 async def health():
     return {"ok": True}
@@ -150,6 +167,10 @@ async def route(req: RouteRequest, valhalla: ValhallaClient = Depends(get_valhal
         exclude = None
         data = await _call_valhalla(valhalla, build_route_body(start, end, None, depart_local))
 
+    return _route_response(data, restriction, exclude is not None, warnings)
+
+
+def _route_response(data: dict, restriction: Optional[dict], avoided_zone: bool, warnings: List[str]) -> dict:
     trip = data["trip"]
     leg = trip["legs"][0]
     shape = polyline.decode(leg["shape"], precision=6)
@@ -161,6 +182,41 @@ async def route(req: RouteRequest, valhalla: ValhallaClient = Depends(get_valhal
         "shape": [[round(lat, 6), round(lon, 6)] for lat, lon in shape],
         "steps": build_steps(leg["maneuvers"], shape, LANDMARKS),
         "restriction": restriction,
-        "avoided_zone": exclude is not None,
+        "avoided_zone": avoided_zone,
         "warnings": warnings,
     }
+
+
+@app.post("/probes", response_model=ProbeResult)
+async def upload_probes(body: ProbeUpload, valhalla: ValhallaClient = Depends(get_valhalla)):
+    """Навигацийн үеийн GPS мөрийг хүлээн авч, замын хэсэг бүрийн хурдыг нэгтгэнэ.
+
+    Түүхий цэгүүдийг хадгалахгүй. Тааруулж чадаагүй мөрийг алдаа биш, 0 хэмжилт гэж үзнэ.
+    """
+    points = probes.trim_ends(probes.clean([
+        probes.ProbePoint(p.lat, p.lon, p.time, p.accuracy) for p in body.points
+    ]))
+    if len(points) < probes.MIN_POINTS:
+        return {"accepted_points": len(points), "samples": 0}
+    try:
+        data = await valhalla.trace_attributes(probes.trace_request(points))
+    except ValhallaUnavailable:
+        # Апп дараа дахин илгээж болно.
+        raise HTTPException(status_code=503, detail=MSG_VALHALLA_DOWN)
+    except ValhallaError:
+        return {"accepted_points": len(points), "samples": 0}
+    samples = probes.edge_speeds(data, points, RULES.tz)
+    STORE.add(samples)
+    return {"accepted_points": len(points), "samples": len(samples)}
+
+
+@app.get("/traffic/summary")
+async def traffic_summary():
+    """Хэдэн замын хэсэгт, нийт хэдэн хэмжилт цугласан."""
+    return STORE.summary()
+
+
+@app.get("/traffic/edges/{edge_id}")
+async def traffic_edge(edge_id: int):
+    """Нэг замын хэсгийн гараг, 5 минут бүрийн дундаж хурд."""
+    return STORE.edge_profile(edge_id)

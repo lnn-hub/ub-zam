@@ -4,6 +4,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# Цуглуулсан түгжрэлийн өгөгдөл
+backend/data/*.sqlite3
+
 # Valhalla-гийн газрын зураг, tile (хэдэн зуун MB)
 valhalla_data/
 
