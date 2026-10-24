@@ -9,6 +9,15 @@ app/       Flutter — газрын зураг, навигаци, дуут за�
 docker-compose.yml   Valhalla маршрутын сервер (OpenStreetMap)
 ```
 
+## Хурдан эхлэх
+
+```bash
+./dev.sh          # Docker → Valhalla → backend-ийг нэг дор асаана
+./dev.sh demo     # туршилтын түгжрэлийн өгөгдөлтэй
+```
+
+Доорх 1, 2-р алхмыг энэ скрипт автоматаар хийнэ.
+
 ## 1. Valhalla асаах
 
 Docker Desktop асаагаад:
